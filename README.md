@@ -1,7 +1,7 @@
 # Bechedaw.com — Server (API)
 
 Backend for **Bechedaw.com**, a trusted community marketplace for pre-owned products in Bangladesh.
-Node.js + Express + TypeScript + MongoDB (Mongoose + official driver) + Better Auth (JWT/JWKS) + SSLCommerz + Google Gemini.
+Node.js + Express + TypeScript + MongoDB (Mongoose + official driver) + Better Auth (JWT/JWKS) + Stripe Checkout + Google Gemini.
 
 - Client repository: https://github.com/MahmudunNabi-N/bechedew-client-
 - Live client URL: _deployed on Vercel — set after deployment (see Deployment below)_
@@ -12,7 +12,7 @@ Node.js + Express + TypeScript + MongoDB (Mongoose + official driver) + Better A
 - **Auth & RBAC** — Better Auth (email/password, MongoDB adapter, JWT plugin). JWTs are verified server-side via **JWKS** (`jose`), never by trusting decoded payloads. Roles: `admin | user | seller`, seller approval workflow, banned-user restrictions, IDOR-safe ownership checks.
 - **8 collections** — `users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `sellerApplications`, `notifications` — with indexes, timestamps and references.
 - **Advanced search** — MongoDB queries for text, category, price range, condition, location + sort (price/newest/popular) + pagination (`page, limit, total, totalPages, results`).
-- **Orders & payments** — Server-side pricing, SSLCommerz initiation, **server-side validation API verification**, idempotent/atomic transitions, unique transaction IDs, separate payment/order statuses, admin refunds.
+- **Orders & payments** — Server-side pricing, Stripe Checkout Sessions, **signature-verified Stripe webhooks** (raw-body verification, amount/currency checks), idempotent/atomic transitions, unique transaction IDs + stored Checkout Session/PaymentIntent IDs, separate payment/order statuses, admin refunds (creates a real Stripe Refund when a PaymentIntent is on file).
 - **Reviews & wishlist** — Delivered-order-only reviews, one per order (DB unique); wishlist persisted in MongoDB.
 - **Seller applications** — Pending → admin approve/reject → seller role + notifications.
 - **Notifications** — DB-backed with unread counts, mark read/all.
@@ -65,10 +65,12 @@ npm run dev            # http://localhost:5000
 | `BETTER_AUTH_SECRET` | yes (prod) | ≥32 chars |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | seed | Admin created by `npm run seed`; never overwrite existing admin password |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | optional | Without a key the assistant still searches MongoDB and replies with grounded templates |
-| `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_SANDBOX` | prod | Live/sandbox merchant credentials. In dev without credentials, the public SSLCommerz sandbox (`testbox`) is used automatically |
+| `STRIPE_SECRET_KEY` | payments | `sk_test_...` (test) / `sk_live_...` (prod) from Stripe Dashboard → Developers → API keys. Without it, `POST /api/orders/:id/pay` returns an honest 503 (payments are never simulated) |
+| `STRIPE_WEBHOOK_SECRET` | webhooks | `whsec_...` — locally from `stripe listen` (see below); in production from your webhook endpoint's signing secret |
+| `STRIPE_CURRENCY` | no | Default `bdt` |
 | `GOOGLE_CLIENT_ID/SECRET` | optional | Enables Google OAuth when set |
 
-Get a Gemini key at https://aistudio.google.com/apikey · SSLCommerz developer docs: https://developer.sslcommerz.com
+Get a Gemini key at https://aistudio.google.com/apikey · Stripe docs: https://docs.stripe.com
 
 ## Test accounts (created by `npm run seed`)
 
@@ -78,12 +80,20 @@ Get a Gemini key at https://aistudio.google.com/apikey · SSLCommerz developer d
 | Seller (approved) | `seller@bechedaw.com` | `Seller123!` |
 | Buyer | `buyer@bechedaw.com` | `Buyer123!` |
 
-## Payment test instructions (SSLCommerz sandbox)
+## Stripe integration & payment testing
 
-1. Login as buyer, open a seeded listing → **Buy Now** → fill delivery info.
-2. You are redirected to the SSLCommerz **sandbox** gateway. Pay with any sandbox option (e.g. test card / bKash sandbox flow offered by the sandbox page).
-3. The gateway POSTs back to `/api/payments/sslcommerz/success`; the server validates via SSLCommerz validation API, checks amount + transaction binding, then atomically marks payment `paid` + order `confirmed` + listing `sold`.
-4. Duplicate callbacks are harmless (conditional updates). Failed/cancelled returns mark the attempt `failed` without confirming the order.
+**Architecture:** `POST /api/orders/:id/pay` (authenticated buyer) re-reads the price from MongoDB, stores a pending `payments` record (unique `transactionId`), creates a Stripe **Checkout Session** (`mode: payment`, amount in minor units, `metadata: {orderId, paymentId, transactionId}`), saves the Session/PaymentIntent IDs, and returns `{checkoutUrl}`. The browser is redirected to Stripe-hosted Checkout. Orders are marked paid **only** by `POST /api/payments/stripe/webhook` after signature verification (`STRIPE_WEBHOOK_SECRET`, raw body mounted before `express.json()`), amount/currency checks, and idempotent conditional updates (`paid` + `confirmed` + listing `sold`). Duplicate deliveries are harmless; `checkout.session.expired` / `payment_intent.payment_failed` mark the attempt `failed`.
+
+**Test mode setup**
+1. Create a free Stripe account → Dashboard → **Developers → API keys** → copy the test secret key (`sk_test_...`) into `STRIPE_SECRET_KEY`.
+2. Local webhook secret: install the [Stripe CLI](https://docs.stripe.com/stripe-cli), run `stripe login`, then:
+   `stripe listen --forward-to localhost:5000/api/payments/stripe/webhook`
+   Copy the printed `whsec_...` into `STRIPE_WEBHOOK_SECRET` and restart the server.
+3. Login as buyer → open a seeded listing → **Buy Now** → pay with test card **4242 4242 4242 4242** (any future expiry/CVC). Stripe redirects to `/checkout/success`; the webhook confirms the order (check My Orders + Admin → Transactions for Session/PaymentIntent IDs).
+
+**Production webhook:** Stripe Dashboard → Developers → Webhooks → Add endpoint → URL `https://YOUR-SERVER/api/payments/stripe/webhook`, events `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `payment_intent.payment_failed` → copy its signing secret into `STRIPE_WEBHOOK_SECRET`, and set live keys (`sk_live_...`, `STRIPE_CURRENCY=bdt`).
+
+**Automated verification:** `node scripts/smoke-test.mjs` covers health/search/auth/orders, the honest 503 when Stripe is unconfigured, invalid-signature rejection (400), a correctly-signed `checkout.session.completed` marking the order paid, and duplicate-delivery idempotency.
 
 **Security guarantees:** frontend amounts are never trusted (price re-read from MongoDB), success is never inferred from the browser redirect, transaction IDs are unique, concurrent callbacks can't double-confirm.
 
@@ -99,7 +109,7 @@ Get a Gemini key at https://aistudio.google.com/apikey · SSLCommerz developer d
 
 1. Push to GitHub (`main`), create a **Render Web Service** from the server repo.
 2. Build: `npm install && npm run build` · Start: `npm start` · Node ≥ 20.
-3. Set env vars above (`CLIENT_URL` = Vercel URL, `SERVER_URL`/`BETTER_AUTH_URL` = Render URL, Atlas `MONGODB_URI`, real SSLCommerz live credentials + `SSLCOMMERZ_IS_SANDBOX=false`, `GEMINI_API_KEY`).
+3. Set env vars above (`CLIENT_URL` = Vercel URL, `SERVER_URL`/`BETTER_AUTH_URL` = Render URL, Atlas `MONGODB_URI`, live Stripe keys `sk_live_...` + webhook endpoint secret, `GEMINI_API_KEY`).
 4. Run `npm run seed` once (Render shell / local with prod env) to create the admin.
 5. Verify `/health`, CORS from the client origin, and a sandbox→live payment round trip.
 
@@ -107,5 +117,5 @@ Get a Gemini key at https://aistudio.google.com/apikey · SSLCommerz developer d
 
 `/api/auth/*` (Better Auth) · `/api/users` (me, wishlist, admin) · `/api/categories` ·
 `/api/listings` (search, featured, mine, admin, moderate) · `/api/orders` (create, pay, ship/deliver/cancel, refund) ·
-`/api/payments` (SSLCommerz callbacks, admin list) · `/api/reviews` · `/api/sellers` (apply, admin) ·
+`/api/payments` (Stripe webhook + admin transactions) · `/api/reviews` · `/api/sellers` (apply, admin) ·
 `/api/notifications` · `/api/analytics` (admin, seller) · `/api/assistant/chat`
