@@ -63,12 +63,24 @@ router.post("/:id/pay", requireAuth, asyncHandler(async (req, res) => {
   if (order.paymentStatus === "paid") throw new AppError("This order is already paid", 400);
 
   const transactionId = `BCH-${order._id}-${Date.now()}`;
-  // Idempotent: one pending payment per order at a time.
-  await Payment.findOneAndUpdate(
-    { orderId: order._id, status: "pending" },
-    { $setOnInsert: { transactionId, amount: order.amount, method: "sslcommerz", status: "pending", gatewayResponse: {} } },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
-  );
+  // Idempotent: one pending payment per order at a time. A retry rotates the
+  // transaction ID so the gateway callback always matches the stored record.
+  const existingPending = await Payment.findOne({ orderId: order._id, status: "pending" });
+  if (existingPending) {
+    existingPending.transactionId = transactionId;
+    existingPending.amount = order.amount;
+    existingPending.gatewayResponse = {};
+    await existingPending.save();
+  } else {
+    await Payment.create({
+      orderId: order._id,
+      transactionId,
+      amount: order.amount,
+      method: "sslcommerz",
+      status: "pending",
+      gatewayResponse: {},
+    });
+  }
 
   const buyer: any = order.buyerId;
   const listing: any = order.listingId;
