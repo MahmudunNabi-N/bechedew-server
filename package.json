@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
-    "better-auth": "^1.2.0",
+    "better-auth": "^1.7.32",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
@@ -20,9 +20,10 @@
     "helmet": "^7.1.0",
     "jose": "^6.0.0",
     "mongodb": "^6.8.0",
+    "mongodb-memory-server": "^10.0.0",
     "mongoose": "^8.6.0",
-    "zod": "^3.23.8",
-    "mongodb-memory-server": "^10.0.0"
+    "stripe": "^23.4.0",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
@@ -31,5 +32,7 @@
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

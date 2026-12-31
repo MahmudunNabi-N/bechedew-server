@@ -17,10 +17,10 @@ export const env = {
   adminName: process.env.ADMIN_NAME ?? "Platform Admin",
   geminiApiKey: process.env.GEMINI_API_KEY ?? "",
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-2.0-flash",
-  sslcommerz: {
-    storeId: process.env.SSLCOMMERZ_STORE_ID ?? "",
-    storePassword: process.env.SSLCOMMERZ_STORE_PASSWORD ?? "",
-    isSandbox: (process.env.SSLCOMMERZ_IS_SANDBOX ?? "true") !== "false",
+  stripe: {
+    secretKey: process.env.STRIPE_SECRET_KEY ?? "",
+    webhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? "",
+    currency: (process.env.STRIPE_CURRENCY ?? "bdt").toLowerCase(),
   },
 };
 
@@ -33,7 +33,10 @@ export function validateEnv() {
   if (env.betterAuthSecret.length < 32) {
     throw new Error("BETTER_AUTH_SECRET must be at least 32 characters in production");
   }
-  if (!env.sslcommerz.storeId || !env.sslcommerz.storePassword) {
-    console.warn("[warn] SSLCommerz credentials not set — payments will use sandbox defaults only if SSLCOMMERZ_IS_SANDBOX=true");
+  if (!env.stripe.secretKey) {
+    console.warn("[warn] STRIPE_SECRET_KEY not set — POST /api/orders/:id/pay will return 503 until Stripe test/live keys are configured (see .env.example)");
+  }
+  if (!env.stripe.webhookSecret) {
+    console.warn("[warn] STRIPE_WEBHOOK_SECRET not set — POST /api/payments/stripe/webhook cannot verify signatures yet (see README: local webhook testing)");
   }
 }

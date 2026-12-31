@@ -6,7 +6,7 @@ import { asyncHandler } from "../../middleware/errorHandler.js";
 import { validate } from "../../middleware/validate.js";
 import { AppError, paginated, success } from "../../utils/errors.js";
 import { notify } from "../../utils/notify.js";
-import { initiateSslcommerzPayment } from "../payments/sslcommerz.js";
+import { createStripeCheckoutSession, getStripe, isStripeConfigured, isStripeTestMode } from "../payments/stripe.js";
 
 const router = Router();
 
@@ -54,47 +54,77 @@ router.post("/", requireAuth, validate(createSchema), asyncHandler(async (req, r
   success(res, order, "Order created", 201);
 }));
 
-/** Initiate SSLCommerz payment for an unpaid order owned by the buyer. */
+/**
+ * Initiate Stripe Checkout for an unpaid order owned by the buyer.
+ * Amount/currency always come from the server-side order record.
+ * The order is only marked paid by the verified Stripe webhook — never here.
+ */
 router.post("/:id/pay", requireAuth, asyncHandler(async (req, res) => {
-  const order = await Order.findById(req.params.id).populate("buyerId", "name email").populate("listingId", "title");
+  const order = await Order.findById(req.params.id).populate("buyerId", "name email").populate("listingId", "title price");
   if (!order) throw new AppError("Order not found", 404);
   if (String(order.buyerId._id ?? order.buyerId) !== String(req.user!._id)) throw new AppError("This order does not belong to you", 403);
   if (order.status === "cancelled" || order.status === "refunded") throw new AppError("This order can no longer be paid", 400);
   if (order.paymentStatus === "paid") throw new AppError("This order is already paid", 400);
+  if (order.paymentStatus === "refunded") throw new AppError("This order was refunded and can no longer be paid", 400);
 
+  const buyer: any = order.buyerId;
+  const listing: any = order.listingId;
+  // Defensive server-side price: re-read from the listing if available.
+  const amount = Number(listing?.price ?? order.amount);
   const transactionId = `BCH-${order._id}-${Date.now()}`;
+
   // Idempotent: one pending payment per order at a time. A retry rotates the
-  // transaction ID so the gateway callback always matches the stored record.
-  const existingPending = await Payment.findOne({ orderId: order._id, status: "pending" });
-  if (existingPending) {
-    existingPending.transactionId = transactionId;
-    existingPending.amount = order.amount;
-    existingPending.gatewayResponse = {};
-    await existingPending.save();
+  // transaction ID and creates a fresh Checkout Session.
+  let payment = await Payment.findOne({ orderId: order._id, status: "pending" });
+  if (payment) {
+    payment.transactionId = transactionId;
+    payment.amount = amount;
+    payment.method = "stripe";
+    payment.gatewayResponse = {};
+    await payment.save();
   } else {
-    await Payment.create({
+    payment = await Payment.create({
       orderId: order._id,
       transactionId,
-      amount: order.amount,
-      method: "sslcommerz",
+      amount,
+      method: "stripe",
       status: "pending",
       gatewayResponse: {},
     });
   }
 
-  const buyer: any = order.buyerId;
-  const listing: any = order.listingId;
-  const { gatewayUrl, gatewayResponse } = await initiateSslcommerzPayment({
-    orderId: String(order._id),
+  let session;
+  try {
+    session = await createStripeCheckoutSession({
+      orderId: String(order._id),
+      paymentId: String(payment._id),
+      transactionId,
+      amount,
+      productName: listing?.title ?? "Marketplace item",
+      customerEmail: buyer.email,
+    });
+  } catch (e: any) {
+    // Keep the pending record for audit, but never fake a checkout URL.
+    await Payment.updateOne(
+      { _id: payment._id },
+      { $set: { gatewayResponse: { error: e?.message ?? "Stripe session creation failed" } } },
+    ).catch(() => undefined);
+    throw e;
+  }
+
+  payment.stripeSessionId = session.id;
+  payment.stripePaymentIntentId =
+    typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? "");
+  payment.gatewayResponse = { checkoutSessionId: session.id, status: session.status ?? null };
+  await payment.save();
+
+  success(res, {
+    checkoutUrl: session.url,
+    sessionId: session.id,
     transactionId,
-    amount: order.amount,
-    customerName: buyer.name,
-    customerEmail: buyer.email,
-    productName: listing?.title ?? "Marketplace item",
-    shipping: order.shippingAddress,
+    orderId: order._id,
+    testMode: isStripeTestMode(),
   });
-  await Payment.updateOne({ transactionId }, { $set: { gatewayResponse } });
-  success(res, { gatewayUrl, transactionId, orderId: order._id, sandbox: !process.env.SSLCOMMERZ_STORE_ID });
 }));
 
 const listQuery = z.object({
@@ -180,13 +210,32 @@ router.post("/:id/refund", requireAuth, requireRole("admin"), asyncHandler(async
   if (!order) throw new AppError("Order not found", 404);
   if (order.paymentStatus !== "paid") throw new AppError("Only paid orders can be refunded", 400);
   const payment = await Payment.findOne({ orderId: order._id, status: "paid" }).sort({ createdAt: -1 });
+
+  // Create a real Stripe refund when we have a PaymentIntent and live credentials.
+  let stripeRefund: Record<string, unknown> | null = null;
+  if (payment?.stripePaymentIntentId && isStripeConfigured()) {
+    try {
+      const refund = await getStripe().refunds.create({ payment_intent: payment.stripePaymentIntentId });
+      stripeRefund = { id: refund.id, status: refund.status, amount: refund.amount };
+    } catch (e: any) {
+      stripeRefund = { error: e?.message ?? "Stripe refund creation failed" };
+    }
+  }
+
   order.paymentStatus = "refunded";
   order.status = "refunded";
   order.refundRequested = false;
   await order.save();
   if (payment) {
     payment.status = "refunded";
-    payment.gatewayResponse = { ...(payment.gatewayResponse ?? {}), adminRefundAt: new Date().toISOString(), note: "Refund recorded by admin. For SSLCommerz live refunds, also process via merchant panel / refund API." };
+    payment.gatewayResponse = {
+      ...(payment.gatewayResponse ?? {}),
+      adminRefundAt: new Date().toISOString(),
+      stripeRefund,
+      note: stripeRefund && !("error" in stripeRefund)
+        ? "Stripe refund created."
+        : "Refund recorded locally. For live Stripe refunds, create a Refund in the Stripe Dashboard against the PaymentIntent.",
+    };
     await payment.save();
   }
   await notify(String(order.buyerId), "order_refunded", "Refund processed", `Your refund for order #${order._id} has been recorded.`, { orderId: order._id });

@@ -116,14 +116,14 @@ function templateReply(message: string, found: Awaited<ReturnType<typeof searchL
   if (items.length) {
     const lines = items.map((i: any, idx: number) => `${idx + 1}. ${i.title} — ৳${i.price.toLocaleString("en-IN")} (${i.condition}) in ${i.location}`).join("\n");
     return {
-      reply: `I found ${items.length} matching listing${items.length > 1 ? "s" : ""} on Bechedaw.com:\n${lines}\n\nTap a result below to view details, check the seller, and buy securely via SSLCommerz. Prices shown are the live marketplace prices.`,
+      reply: `I found ${items.length} matching listing${items.length > 1 ? "s" : ""} on Bechedaw.com:\n${lines}\n\nTap a result below to view details, check the seller, and pay securely via Stripe Checkout. Prices shown are the live marketplace prices.`,
       listings: items,
     };
   }
   if (/(sell|selling|list)/.test(lower))
     return { reply: "To sell on Bechedaw.com: create an account, apply from the \"Become a Seller\" page, wait for admin approval, then open Seller Dashboard → Listings → Create. New listings are moderated before they go live.", listings: [] };
-  if (/(pay|payment|sslcommerz)/.test(lower))
-    return { reply: "Payments are processed securely through SSLCommerz. Your order is only confirmed after the gateway response is verified on our server, and the payment is recorded in your order history.", listings: [] };
+  if (/(pay|payment|stripe|card)/.test(lower))
+    return { reply: "Payments are processed securely through Stripe Checkout (card payments). Your order is only confirmed after Stripe's webhook is verified on our server, and the payment is recorded in your order history.", listings: [] };
   if (/(review|rating)/.test(lower))
     return { reply: "You can review a seller once your order is marked delivered. Go to Dashboard → My Orders → open the order → leave a rating. One review per order.", listings: [] };
   if (/(deliver|ship|shipping)/.test(lower))
@@ -142,7 +142,7 @@ async function geminiReply(message: string, history: { role: string; content: st
     "You are the Bechedaw.com shopping assistant for a Bangladeshi pre-owned marketplace.",
     "STRICT RULES: Only mention listings/products/prices that appear in the LIVE LISTINGS JSON below. Never invent listings, prices, sellers, or availability. If no live listings are relevant, say so clearly and suggest categories or asking with a budget/city.",
     "Explain product conditions briefly when helpful: new = brand new; like-new = barely used; used = normal wear; refurbished = restored/tested.",
-    "Help with buying, selling, SSLCommerz payment, delivery and reviews using Bechedaw flows. Keep answers concise, friendly, in BDT (৳).",
+    "Help with buying, selling, Stripe Checkout payments, delivery and reviews using Bechedaw flows. Keep answers concise, friendly, in BDT (৳).",
     `LIVE LISTINGS (only source of product truth): ${JSON.stringify(listings)}`,
   ].join("\n");
   const contents = [

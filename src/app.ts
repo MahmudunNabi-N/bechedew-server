@@ -11,7 +11,7 @@ import categoriesRouter from "./modules/categories/categories.routes.js";
 import listingsRouter from "./modules/listings/listings.routes.js";
 import notificationsRouter from "./modules/notifications/notifications.routes.js";
 import ordersRouter from "./modules/orders/orders.routes.js";
-import paymentsRouter from "./modules/payments/payments.routes.js";
+import paymentsRouter, { handleStripeWebhook } from "./modules/payments/payments.routes.js";
 import reviewsRouter from "./modules/reviews/reviews.routes.js";
 import sellersRouter from "./modules/sellers/sellers.routes.js";
 import usersRouter from "./modules/users/users.routes.js";
@@ -32,6 +32,24 @@ export function createApp() {
       allowedHeaders: ["Content-Type", "Authorization"],
     }),
   );
+  // Stripe webhook MUST use the raw body for signature verification —
+  // mount it before express.json() AND before rate limiting (Stripe retries
+  // come from shared egress IPs and must never be throttled).
+  app.post(
+    "/api/payments/stripe/webhook",
+    express.raw({ type: "application/json", limit: "1mb" }),
+    async (req, res, next) => {
+      try {
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body ?? {}));
+        const signature = req.headers["stripe-signature"] as string | undefined;
+        const result = await handleStripeWebhook(rawBody, signature);
+        res.status(200).json({ received: true, type: result.type });
+      } catch (e) {
+        next(e);
+      }
+    },
+  );
+
   app.use(
     rateLimit({
       windowMs: 15 * 60 * 1000,
