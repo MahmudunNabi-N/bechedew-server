@@ -38,6 +38,11 @@ function createAuth() {
       cookieCache: { enabled: true, maxAge: 5 * 60 },
     },
     trustedOrigins: [env.clientUrl, env.serverUrl],
+    // Production: the Vercel frontend and Render API are on different sites,
+    // so session cookies must be SameSite=None; Secure to be sent by browsers.
+    ...(env.isProd
+      ? { advanced: { defaultCookieAttributes: { sameSite: "none" as const, secure: true } } }
+      : {}),
     user: {
       additionalFields: {
         role: { type: "string", required: false, defaultValue: "user", input: true },

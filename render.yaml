@@ -1,0 +1,43 @@
+# Render Blueprint for the Bechedaw.com API server.
+# Import this repo in Render (New → Blueprint) or create a Web Service manually
+# with the same build/start commands. Values marked sync:false are prompted for
+# in the Render Dashboard and must be filled with production values (never commit secrets).
+services:
+  - type: web
+    name: bechedaw-server
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      - key: PORT
+        generateValue: true
+      - key: CLIENT_URL
+        sync: false # e.g. https://bechedaw.vercel.app (your Vercel frontend URL)
+      - key: SERVER_URL
+        sync: false # e.g. https://bechedaw-server.onrender.com (this service's public URL)
+      - key: BETTER_AUTH_URL
+        sync: false # same as SERVER_URL
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false # MongoDB Atlas connection string (mongodb+srv://...)
+      - key: ADMIN_EMAIL
+        value: admin@bechedaw.com
+      - key: ADMIN_PASSWORD
+        sync: false # used once by `npm run seed` to create the admin
+      - key: STRIPE_SECRET_KEY
+        sync: false # sk_live_... in production (sk_test_... for test mode)
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false # whsec_... from the Stripe webhook endpoint for this server
+      - key: STRIPE_CURRENCY
+        value: bdt
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
