@@ -67,8 +67,81 @@ if (firstListing) {
     `amount=${order.json?.data?.amount} status=${order.status}`);
   if ([200, 201].includes(order.status)) {
     const pay = await req(`/api/orders/${order.json.data._id}/pay`, { method: "POST", token: buyer.token });
-    check("POST /api/orders/:id/pay -> gateway URL", pay.status === 200 && Boolean(pay.json?.data?.gatewayUrl),
-      pay.json?.data?.gatewayUrl?.slice(0, 60));
+    if (pay.status === 200) {
+      check("POST /api/orders/:id/pay -> Stripe Checkout URL", Boolean(pay.json?.data?.checkoutUrl),
+        pay.json?.data?.checkoutUrl?.slice(0, 60));
+    } else {
+      // Without STRIPE_SECRET_KEY the endpoint must refuse honestly with 503.
+      check("POST /api/orders/:id/pay -> 503 when Stripe unconfigured",
+        pay.status === 503 && /STRIPE_SECRET_KEY/.test(pay.json?.message ?? ""),
+        `status=${pay.status} msg=${pay.json?.message?.slice(0, 80)}`);
+    }
+
+    // --- Webhook verification (locally signed with the configured secret) ---
+    const { createHmac } = await import("node:crypto");
+    const WHSEC = process.env.STRIPE_WEBHOOK_SECRET ?? "whsec_bechedaw_local_test";
+    const sign = (payload) => {
+      const t = Math.floor(Date.now() / 1000);
+      const v1 = createHmac("sha256", WHSEC).update(`${t}.${payload}`).digest("hex");
+      return `t=${t},v1=${v1}`;
+    };
+    const postWebhook = async (payloadObj, signature) => {
+      const payload = JSON.stringify(payloadObj);
+      const res = await fetch(`${BASE}/api/payments/stripe/webhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(signature ? { "stripe-signature": signature } : {}) },
+        body: payload,
+      });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+
+    const badSig = await postWebhook({ id: "evt_bad", type: "checkout.session.completed", data: { object: {} } }, "t=1,v1=deadbeef");
+    check("webhook invalid signature rejected (400)", badSig.status === 400, `status=${badSig.status}`);
+
+    // Fetch the pending payment created by the pay attempt, then deliver a
+    // correctly signed checkout.session.completed for it.
+    const detail = await req(`/api/orders/${order.json.data._id}`, { token: buyer.token });
+    const pendingPayment = detail.json?.data?.payment;
+    if (pendingPayment) {
+      const event = {
+        id: "evt_smoke_completed",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_test_smoke",
+            object: "checkout.session",
+            payment_status: "paid",
+            amount_total: Math.round(order.json.data.amount * 100),
+            currency: "bdt",
+            payment_intent: "pi_test_smoke",
+            metadata: { paymentId: String(pendingPayment._id), orderId: String(order.json.data._id), transactionId: pendingPayment.transactionId },
+          },
+        },
+      };
+      const payload = JSON.stringify(event);
+      const r1 = await fetch(`${BASE}/api/payments/stripe/webhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "stripe-signature": sign(payload) },
+        body: payload,
+      });
+      const j1 = await r1.json().catch(() => null);
+      check("webhook checkout.session.completed accepted", r1.status === 200 && j1?.received === true, `status=${r1.status}`);
+
+      const after = await req(`/api/orders/${order.json.data._id}`, { token: buyer.token });
+      check("order marked paid only after webhook", after.json?.data?.order?.paymentStatus === "paid" && after.json?.data?.order?.status === "confirmed",
+        `paymentStatus=${after.json?.data?.order?.paymentStatus} status=${after.json?.data?.order?.status}`);
+
+      const r2 = await fetch(`${BASE}/api/payments/stripe/webhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "stripe-signature": sign(payload) },
+        body: payload,
+      });
+      const after2 = await req(`/api/orders/${order.json.data._id}`, { token: buyer.token });
+      check("duplicate webhook is idempotent", r2.status === 200 && after2.json?.data?.order?.paymentStatus === "paid",
+        `status=${r2.status}`);
+    } else {
+      check("webhook flow prerequisites (pending payment record)", false, "no pending payment found");
+    }
   }
 } else {
   check("order creation prerequisites", false, "no listing available");

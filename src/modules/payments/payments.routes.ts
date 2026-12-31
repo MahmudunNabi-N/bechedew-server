@@ -8,7 +8,7 @@ import { validate } from "../../middleware/validate.js";
 import { AppError, paginated, success } from "../../utils/errors.js";
 import { env } from "../../config/env.js";
 import { notify } from "../../utils/notify.js";
-import { getStripe } from "./stripe.js";
+import { getStripeForWebhook } from "./stripe.js";
 
 const router = Router();
 
@@ -96,7 +96,7 @@ export async function handleStripeWebhook(rawBody: Buffer, signature: string | u
 
   let event: Stripe.Event;
   try {
-    event = getStripe().webhooks.constructEvent(rawBody, signature, env.stripe.webhookSecret);
+    event = getStripeForWebhook().webhooks.constructEvent(rawBody, signature, env.stripe.webhookSecret);
   } catch (e: any) {
     throw new AppError(`Invalid webhook signature: ${e?.message ?? "verification failed"}`, 400);
   }

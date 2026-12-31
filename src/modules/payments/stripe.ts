@@ -28,6 +28,16 @@ export function isStripeConfigured() {
   return Boolean(env.stripe.secretKey);
 }
 
+/**
+ * Webhook signature verification (`constructEvent`) is purely local crypto —
+ * it does not need a real API key. Fall back to a placeholder key so webhook
+ * verification works whenever STRIPE_WEBHOOK_SECRET is configured.
+ */
+export function getStripeForWebhook(): Stripe {
+  if (env.stripe.secretKey) return getStripe();
+  return new Stripe("sk_test_webhook_verification_only", { apiVersion: "2024-12-18.acacia" as any });
+}
+
 export function isStripeTestMode() {
   return env.stripe.secretKey.startsWith("sk_test_");
 }
