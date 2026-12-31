@@ -41,6 +41,18 @@ router.post("/", requireAuth, validate(createSchema), asyncHandler(async (req, r
   success(res, review, "Review submitted", 201);
 }));
 
+/** Public recent reviews for the homepage testimonials. */
+router.get("/recent", asyncHandler(async (_req, res) => {
+  const reviews = await Review.find()
+    .populate("reviewerId", "name profileImage")
+    .populate("sellerId", "name businessName")
+    .populate("listingId", "title")
+    .sort({ createdAt: -1 })
+    .limit(6)
+    .lean();
+  success(res, reviews);
+}));
+
 router.get("/mine", requireAuth, asyncHandler(async (req, res) => {
   const reviews = await Review.find({ reviewerId: req.user!._id })
     .populate("listingId", "title images")
