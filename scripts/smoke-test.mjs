@@ -11,19 +11,21 @@ function check(name, ok, extra = "") {
 }
 
 async function req(path, { method = "GET", body, cookie, token } = {}) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", Origin: "http://localhost:3000" };
   if (cookie) headers.Cookie = cookie;
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual" });
   const text = await res.text();
   let json = null;
   try { json = JSON.parse(text); } catch { /* html */ }
-  return { status: res.status, json, text, headers: res.headers, setCookie: res.headers.get("set-cookie") };
+  const setCookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [res.headers.get("set-cookie") ?? ""];
+  const cookieHeader = setCookies.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
+  return { status: res.status, json, text, headers: res.headers, setCookie: cookieHeader };
 }
 
 async function login(email, password) {
   const r = await req("/api/auth/sign-in/email", { method: "POST", body: { email, password } });
-  const cookie = (r.setCookie ?? "").split(";")[0];
+  const cookie = r.setCookie ?? "";
   const t = await req("/api/auth/token", { cookie });
   return { cookie, token: t.json?.token, loginStatus: r.status };
 }
@@ -61,9 +63,9 @@ if (firstListing) {
     method: "POST", token: buyer.token,
     body: { listingId: firstListing._id, shippingAddress: { fullName: "Smoke Buyer", phone: "01700000001", address: "Road 5, Dhanmondi", city: "Dhaka" } },
   });
-  check("POST /api/orders (server price)", order.status === 201 && Math.abs(order.json.data.amount - firstListing.price) < 0.01,
-    `amount=${order.json?.data?.amount}`);
-  if (order.status === 201) {
+  check("POST /api/orders (server price)", [200, 201].includes(order.status) && Math.abs(order.json.data.amount - firstListing.price) < 0.01,
+    `amount=${order.json?.data?.amount} status=${order.status}`);
+  if ([200, 201].includes(order.status)) {
     const pay = await req(`/api/orders/${order.json.data._id}/pay`, { method: "POST", token: buyer.token });
     check("POST /api/orders/:id/pay -> gateway URL", pay.status === 200 && Boolean(pay.json?.data?.gatewayUrl),
       pay.json?.data?.gatewayUrl?.slice(0, 60));

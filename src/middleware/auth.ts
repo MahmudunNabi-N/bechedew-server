@@ -9,7 +9,8 @@ import type { Role } from "../types/index.js";
 let jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
 function getJwks() {
   if (!jwks) {
-    const url = new URL("/.well-known/jwks.json", env.serverUrl);
+    // Better Auth's JWT plugin publishes JWKS at {baseURL}/api/auth/jwks by default.
+    const url = new URL("/api/auth/jwks", env.serverUrl);
     jwks = createRemoteJWKSet(url);
   }
   return jwks;
